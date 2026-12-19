@@ -1,0 +1,157 @@
+name: build-flutter
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobId:
+        description: "Build job ID (dipakai bot untuk mengambil artifact)"
+        required: true
+        type: string
+      userId:
+        description: "Telegram user ID"
+        required: false
+        type: string
+      payload:
+        description: "JSON payload dari OtsutsukiMD"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout worker
+        uses: actions/checkout@v4
+
+      - name: Baca payload dan unduh ZIP project
+        id: payload
+        env:
+          PAYLOAD_JSON: ${{ inputs.payload }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$PAYLOAD_JSON" > payload.json
+          URL="$(jq -r '.url // empty' payload.json)"
+          BUILD_TYPE="$(jq -r '.buildType // "release"' payload.json)"
+          PERF_MODE="$(jq -r '.perfMode // "fast"' payload.json)"
+          ENGINE="$(jq -r '.engine // "flutter"' payload.json)"
+
+          if [[ -z "$URL" ]]; then
+            echo "::error::Payload tidak memiliki URL ZIP project."
+            exit 1
+          fi
+          if [[ "$ENGINE" != "flutter" ]]; then
+            echo "::error::Workflow ini khusus engine Flutter."
+            exit 1
+          fi
+          if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
+            BUILD_TYPE="release"
+          fi
+          if [[ "$PERF_MODE" != "low" ]]; then
+            PERF_MODE="fast"
+          fi
+
+          echo "source_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "perf_mode=$PERF_MODE" >> "$GITHUB_OUTPUT"
+
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "$URL" --output source.zip
+          mkdir -p project
+          unzip -q source.zip -d project
+
+      - name: Temukan root Flutter
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$(python3 - <<'PY'
+          from pathlib import Path
+          roots = sorted(
+              Path("project").rglob("pubspec.yaml"),
+              key=lambda p: (len(p.parts), str(p))
+          )
+          if not roots:
+              raise SystemExit("Tidak menemukan pubspec.yaml. ZIP harus berisi project Flutter.")
+          print(roots[0].parent.resolve())
+          PY
+          )"
+          echo "project_dir=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "Flutter project root: $ROOT"
+          test -f "$ROOT/pubspec.yaml"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Generate Android platform files if missing
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d android ]]; then
+            echo "Folder android/ belum ada; membuat platform Android..."
+            flutter create --platforms=android \
+              --org com.alvyron.alsonic \
+              --project-name alsonic .
+          fi
+          test -f android/gradlew || test -f android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Install Flutter dependencies
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: flutter pub get
+
+      - name: Build APK
+        id: build
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        env:
+          BUILD_TYPE: ${{ steps.payload.outputs.build_type }}
+          PERF_MODE: ${{ steps.payload.outputs.perf_mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_TYPE" == "debug" ]]; then
+            flutter build apk --debug
+            APK="build/app/outputs/flutter-apk/app-debug.apk"
+          else
+            flutter build apk --release
+            APK="build/app/outputs/flutter-apk/app-release.apk"
+          fi
+          if [[ ! -f "$APK" ]]; then
+            echo "::error::APK tidak ditemukan pada $APK"
+            find build -type f -name '*.apk' -print || true
+            exit 1
+          fi
+          echo "apk_path=$PWD/$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: Upload APK artifact for OtsutsukiMD
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.jobId }}
+          path: ${{ steps.build.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 1
