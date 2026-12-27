@@ -1,0 +1,37 @@
+name: Build APK (debug)
+on:
+  push:
+    branches: ['build-*']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Build debug
+        shell: bash
+        run: |
+          {
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            sh ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+          } 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - if: failure()
+        shell: bash
+        run: |
+          MSG=$( (grep -E -A4 'error:|^e: |What went wrong|ERROR:' "$RUNNER_TEMP/build.log" || tail -n 60 "$RUNNER_TEMP/build.log") | head -c 3800)
+          MSG="${MSG//'%'/'%25'}"
+          MSG="${MSG//$'\r'/'%0D'}"
+          MSG="${MSG//$'\n'/'%0A'}"
+          echo "::error title=ALVLOG::$MSG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: '**/build/outputs/apk/**/*.apk'
+          if-no-files-found: error
