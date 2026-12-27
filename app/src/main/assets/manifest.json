@@ -1,0 +1,1 @@
+{"name": "Senada Music", "short_name": "Senada", "start_url": "/", "display": "standalone", "background_color": "#110f1c", "theme_color": "#110f1c", "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}]}

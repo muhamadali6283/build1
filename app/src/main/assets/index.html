@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#110f1c">
+<title>Music Base</title>
+<style>
+  :root{color-scheme:dark;--bg:#110f1c;--fg:#f4f2ff;--card:#1e1b31;--hi:#ff9f5a;--mute:#a9a4c4}
+  body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+  main{max-width:640px;margin:auto;padding:16px 16px 320px}
+  form{display:flex;gap:8px}
+  input,form button{font:inherit;padding:12px;border:0;border-radius:8px;background:var(--card);color:var(--fg)}
+  input{flex:1;min-width:0}
+  .chips{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .chips button{font:inherit;font-weight:700;text-align:left;padding:20px 12px;border:0;border-radius:8px;background:var(--card);color:var(--fg)}
+  .row{display:flex;align-items:center}
+  .song{flex:1;min-width:0;display:flex;gap:12px;align-items:center;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left}
+  .song img{width:52px;height:52px;border-radius:4px;object-fit:cover}
+  .song small{display:block;color:var(--mute)}
+  .song.on{color:var(--hi)}
+  .fav{border:0;background:none;color:var(--hi);font-size:24px;padding:8px}
+  footer{position:fixed;bottom:0;left:0;right:0;background:var(--card);text-align:center}
+  #player{width:100%;max-width:400px;height:200px}
+  nav{display:flex}
+  nav button{flex:1;font:inherit;padding:14px;border:0;background:none;color:var(--mute)}
+  nav button.on{color:var(--fg);font-weight:700}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1 id="heading">Beranda</h1>
+  <div id="home" class="chips"></div>
+  <form id="form" hidden>
+    <input id="q" placeholder="Cari lagu atau artis" required aria-label="Cari lagu">
+    <button>Cari</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="list"></div>
+</main>
+<footer><div id="player"></div>
+<nav><button data-tab="Beranda" class="on">Beranda</button><button data-tab="Cari">Cari</button><button data-tab="Koleksi">Koleksi</button></nav></footer>
+<script>
+let player, ready = false, queue = [], index = 0;
+const $ = (id) => document.getElementById(id);
+
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', {
+    events: {
+      onReady: () => (ready = true),
+      onStateChange: (e) => e.data === YT.PlayerState.ENDED && next(),
+    },
+  });
+};
+
+async function api(path) {
+  const res = await fetch(path);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+let shown = [], tab = 'Beranda', found = [], current = '';
+let favs = [];
+try { favs = JSON.parse(localStorage.getItem('favs')) || []; } catch {}
+
+function render() {
+  shown = tab === 'Koleksi' ? favs : found;
+  $('list').replaceChildren(...shown.map((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const b = document.createElement('button');
+    b.className = 'song' + (s.id === current ? ' on' : '');
+    const img = Object.assign(new Image(), { src: s.cover, alt: '' });
+    const text = document.createElement('span');
+    const artist = document.createElement('small');
+    artist.textContent = s.artist;
+    text.append(s.title, artist);
+    b.append(img, text);
+    b.onclick = () => { queue = [...shown]; play(i); };
+    const f = document.createElement('button');
+    const liked = favs.some((x) => x.id === s.id);
+    f.className = 'fav';
+    f.textContent = liked ? '♥' : '♡';
+    f.ariaLabel = liked ? 'Hapus dari koleksi' : 'Simpan ke koleksi';
+    f.onclick = () => {
+      favs = liked ? favs.filter((x) => x.id !== s.id) : [...favs, s];
+      try { localStorage.setItem('favs', JSON.stringify(favs)); } catch {}
+      render();
+    };
+    row.append(b, f);
+    return row;
+  }));
+}
+
+function show(name) {
+  tab = name;
+  $('heading').textContent = name;
+  $('home').hidden = name !== 'Beranda';
+  $('form').hidden = name !== 'Cari';
+  $('list').hidden = name === 'Beranda';
+  $('status').textContent = name === 'Koleksi' && !favs.length ? 'Ketuk ♡ pada lagu untuk menyimpannya.' : '';
+  document.querySelectorAll('nav button').forEach((n) => n.classList.toggle('on', n.dataset.tab === name));
+  render();
+}
+document.querySelectorAll('nav button').forEach((n) => (n.onclick = () => show(n.dataset.tab)));
+$('home').append(...['Pop Indonesia', 'Dangdut', 'Lofi', 'K-Pop', 'Rock', 'Akustik'].map((g) => {
+  const b = document.createElement('button');
+  b.textContent = g;
+  b.onclick = () => { show('Cari'); $('q').value = g; $('form').requestSubmit(); };
+  return b;
+}));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+
+function play(i) {
+  if (!ready) return ($('status').textContent = 'Player belum siap, coba lagi.');
+  index = i;
+  current = queue[i].id;
+  player.loadVideoById(queue[i].id);
+  render();
+}
+
+async function next() {
+  if (index + 1 < queue.length) return play(index + 1);
+  try {
+    const more = await api('/api/next?id=' + queue[index].id);
+    queue.push(...more.filter((m) => !queue.some((s) => s.id === m.id)));
+    if (index + 1 < queue.length) play(index + 1);
+  } catch (e) { $('status').textContent = e.message; }
+}
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('status').textContent = 'Mencari…';
+  try {
+    found = await api('/api/search?q=' + encodeURIComponent($('q').value));
+    render();
+    $('status').textContent = found.length ? '' : 'Tidak ada hasil. Coba kata kunci lain.';
+  } catch (err) { $('status').textContent = err.message; }
+};
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
