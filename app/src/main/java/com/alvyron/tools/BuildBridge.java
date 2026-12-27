@@ -1,10 +1,18 @@
 package com.alvyron.tools;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.PendingIntent;
 import android.content.*;
 import android.content.pm.PackageInstaller;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -92,17 +100,87 @@ public class BuildBridge {
         }).start();
     }
 
+    @JavascriptInterface public void setTheme(String t) {
+        a.getSharedPreferences("alv_ui", Context.MODE_PRIVATE).edit().putString("theme", t).apply();
+    }
+
     @JavascriptInterface public void popup() {
         a.runOnUiThread(() -> {
             if (a.isFinishing() || !apk.exists()) return;
-            new AlertDialog.Builder(a, R.style.AlertDialogTheme)
-                    .setTitle("Build selesai")
-                    .setMessage("APK sudah siap.")
-                    .setPositiveButton("Instal", (d, w) -> install())
-                    .setNeutralButton("Simpan", (d, w) -> save())
-                    .setNegativeButton("Batal", null)
-                    .show();
+            String t = a.getSharedPreferences("alv_ui", Context.MODE_PRIVATE).getString("theme", "liquid");
+            boolean light = "light".equals(t), liquid = "liquid".equals(t);
+            int bg = light ? 0xFFFFFFFF : liquid ? 0xD91C1C1E : 0xFF111111;
+            int ink = light ? 0xFF141414 : 0xFFF4F4F4;
+            int line = light ? 0xFFDCDCD6 : liquid ? 0x33FFFFFF : 0xFF333333;
+            int accent = light ? 0xFF0A0A0A : liquid ? 0xFFFFD60A : 0xFFFFFFFF;
+            int onAccent = light ? 0xFFFFFFFF : 0xFF111111;
+            int soft = light ? 0xFFF3F3F0 : liquid ? 0x1FFFFFFF : 0xFF1C1C1C;
+
+            Dialog dlg = new Dialog(a);
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout box = new LinearLayout(a);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(22), dp(22), dp(22), dp(14));
+            box.setBackground(shape(bg, line, liquid ? 30 : 12));
+            box.addView(label("Build selesai", 20, ink));
+            box.addView(label("APK sudah siap.", 14, ink));
+            box.addView(button(dlg, "Instal", accent, onAccent, line, liquid, this::install));
+            box.addView(button(dlg, "Simpan", soft, ink, line, liquid, this::save));
+            box.addView(button(dlg, "Batal", soft, ink, line, liquid, null));
+            dlg.setContentView(box);
+
+            Window w = dlg.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                if (liquid && Build.VERSION.SDK_INT >= 31) {
+                    w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                    WindowManager.LayoutParams lp = w.getAttributes();
+                    lp.setBlurBehindRadius(dp(20));
+                    w.setAttributes(lp);
+                }
+            }
+            dlg.show();
+            if (w != null) w.setLayout((int) (a.getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    WindowManager.LayoutParams.WRAP_CONTENT);
         });
+    }
+
+    private int dp(int v) {
+        return Math.round(v * a.getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable shape(int fill, int stroke, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setStroke(dp(1), stroke);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    private TextView label(String text, int size, int color) {
+        TextView v = new TextView(a);
+        v.setText(text);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(0, 0, 0, dp(8));
+        return v;
+    }
+
+    private TextView button(Dialog dlg, String text, int fill, int color, int line, boolean liquid, Runnable run) {
+        TextView v = label(text, 15, color);
+        v.setPadding(0, dp(13), 0, dp(13));
+        v.setBackground(shape(fill, line, liquid ? 999 : 8));
+        v.setClickable(true);
+        v.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(8), 0, 0);
+        v.setLayoutParams(lp);
+        v.setOnClickListener(x -> {
+            dlg.dismiss();
+            if (run != null) run.run();
+        });
+        return v;
     }
 
     private void install() {

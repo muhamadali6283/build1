@@ -201,6 +201,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_EXPORTED);
         else registerReceiver(downloadReceiver, downloadFilter);
         webView.addJavascriptInterface(new HttpBridge(), "AndroidHttp");
+        webView.addJavascriptInterface(new GsmArenaBridge(), "AndroidGsmArena");
         webView.addJavascriptInterface(new DlBridge(), "AndroidDl");
         webView.addJavascriptInterface(new ClipBridge(), "AndroidClip");
         buildBridge = new BuildBridge(this, webView);
@@ -884,7 +885,7 @@ public class MainActivity extends Activity {
                 try {
                     Uri u = Uri.parse(url);
                     String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.ROOT);
-                    if (!"https".equalsIgnoreCase(u.getScheme()) || !(host.equals("api.izzxd.my.id") || host.equals("api.nexadev.my.id") || host.equals("api.nexray.eu.cc") || host.equals("www.tikwm.com"))) {
+                    if (!"https".equalsIgnoreCase(u.getScheme()) || !(host.equals("api.izzxd.my.id") || host.equals("api.ikyyxd.my.id") || host.equals("api.nexadev.my.id") || host.equals("api.nexray.eu.cc") || host.equals("www.tikwm.com"))) {
                         throw new java.io.IOException("host tidak diizinkan");
                     }
                     c = (HttpURLConnection) new URL(url).openConnection();
@@ -1111,6 +1112,38 @@ public class MainActivity extends Activity {
                 }
                 final int st = status; final String js = "window.__nativeHttpDone&&window.__nativeHttpDone(" + JSONObject.quote(id) + "," + st + "," + JSONObject.quote(body) + ")";
                 runOnUiThread(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
+            }).start();
+        }
+    }
+
+    /** Pengambil HTML GSMArena melalui koneksi native Android (tanpa CORS/Web API pihak ketiga). */
+    private final class GsmArenaBridge {
+        @JavascriptInterface public void fetch(String address, String callbackId) {
+            final String id = callbackId == null ? "" : callbackId.replaceAll("[^A-Za-z0-9_]", "");
+            new Thread(() -> {
+                int status = 0; String body = ""; HttpURLConnection c = null;
+                try {
+                    URL u = new URL(address);
+                    if (!"https".equalsIgnoreCase(u.getProtocol()) || !"www.gsmarena.com".equalsIgnoreCase(u.getHost()))
+                        throw new java.io.IOException("Alamat GSMArena tidak diizinkan");
+                    c = (HttpURLConnection) u.openConnection();
+                    c.setInstanceFollowRedirects(true); c.setConnectTimeout(20000); c.setReadTimeout(30000);
+                    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36");
+                    c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                    c.setRequestProperty("Accept", "text/html,application/xhtml+xml");
+                    status = c.getResponseCode();
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    if (in != null) {
+                        try (InputStream is = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                            byte[] buf = new byte[8192]; int n, total = 0;
+                            while ((n = is.read(buf)) > 0) { total += n; if (total > 3 * 1024 * 1024) throw new java.io.IOException("Halaman terlalu besar"); out.write(buf, 0, n); }
+                            body = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    }
+                } catch (Exception e) { status = 0; body = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage()); }
+                finally { if (c != null) c.disconnect(); }
+                final int st = status; final String data = body;
+                runOnUiThread(() -> { if (webView != null) webView.evaluateJavascript("window.__gsmArenaDone&&window.__gsmArenaDone(" + JSONObject.quote(id) + "," + st + "," + JSONObject.quote(data) + ")", null); });
             }).start();
         }
     }
