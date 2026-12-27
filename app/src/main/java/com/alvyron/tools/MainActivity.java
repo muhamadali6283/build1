@@ -884,7 +884,7 @@ public class MainActivity extends Activity {
                 try {
                     Uri u = Uri.parse(url);
                     String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.ROOT);
-                    if (!"https".equalsIgnoreCase(u.getScheme()) || !(host.equals("api.izzxd.my.id") || host.equals("api.nexadev.my.id") || host.equals("api.nexray.eu.cc") || host.equals("www.tikwm.com"))) {
+                    if (!"https".equalsIgnoreCase(u.getScheme()) || !(host.equals("api.izzxd.my.id") || host.equals("api.ikyyxd.my.id") || host.equals("api.nexadev.my.id") || host.equals("api.nexray.eu.cc") || host.equals("www.tikwm.com"))) {
                         throw new java.io.IOException("host tidak diizinkan");
                     }
                     c = (HttpURLConnection) new URL(url).openConnection();
