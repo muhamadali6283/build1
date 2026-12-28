@@ -1,0 +1,40 @@
+name: alvyron-build
+on:
+  push:
+    branches: ['build/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak project
+        run: |
+          mkdir p && unzip -q source.zip -d p
+          f=$(find p -maxdepth 4 -name pubspec.yaml | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)
+          if [ -n "$f" ]; then echo KIND=flutter >> $GITHUB_ENV; else
+            f=$(find p -maxdepth 4 -name 'settings.gradle*' | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)
+            echo KIND=native >> $GITHUB_ENV; fi
+          [ -n "$f" ] || { echo "ERROR: pubspec.yaml / settings.gradle tidak ditemukan"; exit 1; }
+          echo "DIR=$(dirname "$f")" >> $GITHUB_ENV
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        if: env.KIND == 'flutter'
+        with: { channel: stable }
+      - name: Build APK
+        run: |
+          cd "$DIR"
+          T=debug; case "$GITHUB_REF_NAME" in build/release-*) T=release;; esac
+          if [ $KIND = flutter ]; then flutter pub get; flutter build apk --$T
+          elif [ -f gradlew ]; then sed -i 's/\r$//' gradlew; bash gradlew assemble${T^} --stacktrace
+          else
+            curl -fsSL -o /tmp/g.zip https://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+            unzip -q /tmp/g.zip -d /tmp; /tmp/gradle-8.11.1/bin/gradle assemble${T^} --stacktrace
+          fi
+          mkdir "$GITHUB_WORKSPACE/out"
+          find . -name '*.apk' -path '*outputs*' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: out/*.apk, retention-days: 1, if-no-files-found: error }
