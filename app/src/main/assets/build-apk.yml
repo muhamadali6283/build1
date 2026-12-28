@@ -1,0 +1,109 @@
+name: ALVYRON Build APK
+run-name: ALVYRON ${{ inputs.build_branch }}
+on:
+  workflow_dispatch:
+    inputs:
+      build_branch:
+        description: Branch proyek yang akan di-build
+        required: true
+        type: string
+      build_type:
+        description: Jenis APK
+        required: true
+        type: choice
+        options:
+          - debug
+          - release
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source project
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.build_branch }}
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Pilih versi Gradle
+        id: ver
+        shell: bash
+        run: |
+          WRAPPER=false
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then WRAPPER=true; fi
+          AGP=$( (grep -rhoE "(com\.android\.(application|library)['\"]\)?[[:space:]]*version[[:space:]]*\(?['\"]|com\.android\.tools\.build:gradle:|^(agp|androidGradlePlugin|android-gradle-plugin)[[:space:]]*=[[:space:]]*['\"])[0-9]+\.[0-9]+" --include=*.gradle --include=*.kts --include=libs.versions.toml . || true) | grep -oE '[0-9]+\.[0-9]+$' | head -n 1 || true)
+          case "$AGP" in
+            7.*) GRADLE=7.6.4 ;;
+            8.*) GRADLE=8.14.3 ;;
+            *) GRADLE=9.6.0 ;;
+          esac
+          echo "wrapper=$WRAPPER" >> "$GITHUB_OUTPUT"
+          echo "gradle=$GRADLE" >> "$GITHUB_OUTPUT"
+      - name: Set up Gradle
+        if: steps.ver.outputs.wrapper == 'false'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.ver.outputs.gradle }}
+          cache-provider: basic
+      - name: Build APK
+        shell: bash
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          WRAPPER: ${{ steps.ver.outputs.wrapper }}
+        run: |
+          set -o pipefail
+          TASK=assembleDebug
+          if [ "$BUILD_TYPE" = "release" ]; then TASK=assembleRelease; fi
+          if [ "$WRAPPER" = "true" ]; then
+            sed -i 's/\r$//' gradlew
+            chmod +x gradlew
+            CMD=./gradlew
+          else
+            CMD=gradle
+          fi
+          if ! $CMD "$TASK" --no-daemon --stacktrace 2>&1 | tee build.log; then
+            (grep -E "^e: |error:|> .*(failed|not found|Could not)" build.log || tail -n 20 build.log) | head -n 8 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+      - name: Siapkan dan tandatangani APK
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          KS="$RUNNER_TEMP/sign.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+          else
+            echo "::warning::Secret KEYSTORE_BASE64 kosong, memakai kunci sementara"
+            KEY_ALIAS=temp; KEYSTORE_PASSWORD=temporary123; KEY_PASSWORD=temporary123
+            keytool -genkeypair -keystore "$KS" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=ALVYRON"
+          fi
+          export KEYSTORE_PASSWORD KEY_PASSWORD
+          find . -path "*/build/outputs/apk/*.apk" -not -path "./dist/*" > apks.txt
+          while IFS= read -r APK; do
+            NAME=$(basename "$APK")
+            case "$NAME" in
+              *-unsigned.apk)
+                OUT="dist/${NAME%-unsigned.apk}-signed.apk"
+                "$TOOLS/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+                "$TOOLS/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$OUT" "$RUNNER_TEMP/aligned.apk" ;;
+              *) cp "$APK" "dist/$NAME" ;;
+            esac
+          done < apks.txt
+          ls dist/*.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-${{ inputs.build_type }}
+          path: dist/*.apk
+          if-no-files-found: error
