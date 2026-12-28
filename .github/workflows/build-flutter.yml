@@ -1,0 +1,162 @@
+
+name: build-flutter
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobId:
+        description: Build job ID from VYRNEX bot
+        required: true
+        type: string
+      userId:
+        description: User ID from VYRNEX bot
+        required: false
+        type: string
+      payload:
+        description: JSON payload from VYRNEX bot
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Parse build request
+        id: request
+        shell: bash
+        env:
+          BUILD_PAYLOAD: ${{ inputs.payload }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$BUILD_PAYLOAD" > "$RUNNER_TEMP/payload.json"
+          URL="$(jq -er '.url' "$RUNNER_TEMP/payload.json")"
+          ENGINE="$(jq -r '.engine // "flutter"' "$RUNNER_TEMP/payload.json")"
+          BUILD_TYPE="$(jq -r '.buildType // "release"' "$RUNNER_TEMP/payload.json")"
+          PERF_MODE="$(jq -r '.perfMode // "fast"' "$RUNNER_TEMP/payload.json")"
+          FLUTTER_VERSION="$(jq -r '.flutterVersion // ""' "$RUNNER_TEMP/payload.json")"
+          [[ "$ENGINE" == "native" || "$ENGINE" == "flutter" ]] || exit 1
+          [[ "$BUILD_TYPE" == "debug" || "$BUILD_TYPE" == "release" ]] || exit 1
+          [[ "$PERF_MODE" == "fast" || "$PERF_MODE" == "low" ]] || PERF_MODE=fast
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "engine=$ENGINE" >> "$GITHUB_OUTPUT"
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "perf_mode=$PERF_MODE" >> "$GITHUB_OUTPUT"
+          echo "flutter_version=$FLUTTER_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Download project ZIP
+        shell: bash
+        env:
+          PROJECT_URL: ${{ steps.request.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 "$PROJECT_URL" --output "$RUNNER_TEMP/project.zip"
+          mkdir -p project
+          unzip -q "$RUNNER_TEMP/project.zip" -d project
+
+      - name: Locate project directory
+        id: project
+        shell: bash
+        env:
+          ENGINE: ${{ steps.request.outputs.engine }}
+        run: |
+          set -euo pipefail
+          if [[ "$ENGINE" == "flutter" ]]; then
+            FILE="$(find project -maxdepth 5 -type f -name pubspec.yaml -print -quit)"
+          else
+            FILE="$(find project -maxdepth 6 -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          fi
+          [[ -n "$FILE" ]] || { echo "Project tidak ditemukan."; exit 1; }
+          DIR="$(dirname "$FILE")"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.request.outputs.engine == 'native'
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Flutter SDK (requested version)
+        if: steps.request.outputs.engine == 'flutter' && steps.request.outputs.flutter_version != '' && steps.request.outputs.flutter_version != 'stable'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.request.outputs.flutter_version }}
+          cache: true
+
+      - name: Set up Flutter SDK (stable)
+        if: steps.request.outputs.engine == 'flutter' && (steps.request.outputs.flutter_version == '' || steps.request.outputs.flutter_version == 'stable')
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('project/**/gradle-wrapper.properties', 'project/**/*.gradle*') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Build Flutter APK
+        if: steps.request.outputs.engine == 'flutter'
+        id: flutter-build
+        shell: bash
+        working-directory: ${{ steps.project.outputs.dir }}
+        env:
+          BUILD_TYPE: ${{ steps.request.outputs.build_type }}
+          PERF_MODE: ${{ steps.request.outputs.perf_mode }}
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          ARGS=(apk "--$BUILD_TYPE")
+          if [[ "$PERF_MODE" == "low" ]]; then
+            ARGS+=(--target-platform android-arm,android-arm64)
+          else
+            ARGS+=(--target-platform android-arm64)
+          fi
+          flutter build "${ARGS[@]}"
+          APK_DIR="build/app/outputs/flutter-apk"
+          [[ -d "$APK_DIR" ]] || exit 1
+          compgen -G "$APK_DIR/*.apk" >/dev/null || exit 1
+          echo "apk_path=$APK_DIR/*.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android Native APK
+        if: steps.request.outputs.engine == 'native'
+        id: native-build
+        shell: bash
+        working-directory: ${{ steps.project.outputs.dir }}
+        env:
+          BUILD_TYPE: ${{ steps.request.outputs.build_type }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_TYPE" == "debug" ]]; then TASK=assembleDebug; else TASK=assembleRelease; fi
+          if [[ -f ./gradlew ]]; then
+            chmod +x ./gradlew
+            ./gradlew "$TASK" --no-daemon
+          else
+            gradle "$TASK" --no-daemon
+          fi
+          find . -type f -path '*/build/outputs/apk/*' -name '*.apk' -print
+          APK="$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' -print -quit)"
+          [[ -n "$APK" ]] || exit 1
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.jobId }}
+          path: ${{ steps.request.outputs.engine == 'native' && steps.native-build.outputs.apk_path || steps.flutter-build.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 1
